@@ -1,0 +1,111 @@
+version: "3.8"
+
+services:
+  # CockroachDB Node 1
+  roach1:
+    image: cockroachdb/cockroach:v23.1.0
+    command: start --insecure --listen-addr=0.0.0.0:26257 --http-addr=0.0.0.0:8081 --advertise-addr=roach1:26257 --advertise-http-addr=roach1:8081 --join=roach1,roach2,roach3
+    ports:
+      - "26257:26257"
+      - "8081:8081"
+    volumes:
+      - roach1-data:/cockroach/cockroach-data
+    networks:
+      - banking-net
+    healthcheck:
+      test: ["CMD", "cockroach", "sql", "--insecure", "--host=localhost", "-e", "SELECT 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # CockroachDB Node 2
+  roach2:
+    image: cockroachdb/cockroach:v23.1.0
+    command: start --insecure --listen-addr=0.0.0.0:26257 --http-addr=0.0.0.0:8082 --advertise-addr=roach2:26257 --advertise-http-addr=roach2:8082 --join=roach1,roach2,roach3
+    ports:
+      - "26258:26257"
+      - "8082:8081"
+    volumes:
+      - roach2-data:/cockroach/cockroach-data
+    networks:
+      - banking-net
+    healthcheck:
+      test: ["CMD", "cockroach", "sql", "--insecure", "--host=localhost", "-e", "SELECT 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # CockroachDB Node 3
+  roach3:
+    image: cockroachdb/cockroach:v23.1.0
+    command: start --insecure --listen-addr=0.0.0.0:26257 --http-addr=0.0.0.0:8083 --advertise-addr=roach3:26257 --advertise-http-addr=roach3:8083 --join=roach1,roach2,roach3
+    ports:
+      - "26259:26257"
+      - "8083:8081"
+    volumes:
+      - roach3-data:/cockroach/cockroach-data
+    networks:
+      - banking-net
+    healthcheck:
+      test: ["CMD", "cockroach", "sql", "--insecure", "--host=localhost", "-e", "SELECT 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # HAProxy Load Balancer
+  haproxy:
+    image: haproxy:2.8
+    volumes:
+      - ./haproxy/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro
+    ports:
+      - "5433:5433"
+      - "8080:8080"
+    depends_on:
+      roach1:
+        condition: service_healthy
+      roach2:
+        condition: service_healthy
+      roach3:
+        condition: service_healthy
+    networks:
+      - banking-net
+
+  # Application Server (FastAPI + psycopg3)
+  app:
+    build: .
+    ports:
+      - "8000:8000"
+    depends_on:
+      haproxy:
+        condition: service_started
+    environment:
+      - DB_HOST=haproxy
+      - DB_PORT=5433
+      - DB_USER=root
+      - DB_NAME=postgres
+      - DB_SSLMODE=disable
+    networks:
+      - banking-net
+
+  # Load Tester
+  load-tester:
+    build: .
+    volumes:
+      - ./load-tester:/load-tester
+    depends_on:
+      app:
+        condition: service_started
+    environment:
+      - API_BASE_URL=http://app:8000
+    networks:
+      - banking-net
+    command: python /load-tester/load_test.py
+
+volumes:
+  roach1-data:
+  roach2-data:
+  roach3-data:
+
+networks:
+  banking-net:
+    driver: bridge
